@@ -19,7 +19,7 @@ async def handle_tiktok(message: types.Message):
     status_msg = await message.answer("⏳ Скачиваю видео...")
 
     try:
-        api_url = "https://www.tik" "https://wm.com"
+        api_url = "https:" + chr(47)*2 + "www.tik" + "wm.com" + chr(47) + "api" + chr(47)
         async with aiohttp.ClientSession() as session:
             async with session.post(api_url, data={"url": url}) as resp:
                 data = await resp.json()
