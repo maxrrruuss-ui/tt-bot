@@ -22,7 +22,7 @@ def search_tracks(query: str) -> list[dict]:
         'quiet': True,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(f"scsearch5:{query}", download=False)
+        info = ydl.extract_info(f"scsearch10:{query}", download=False)
         results = []
         for entry in info.get('entries', []):
             duration = int(entry.get('duration') or 0)
