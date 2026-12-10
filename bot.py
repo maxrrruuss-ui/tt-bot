@@ -4,7 +4,7 @@ import os
 import re
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
-from aiogram.types import FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton, InputMediaPhoto
 import yt_dlp
 
 BOT_TOKEN = "9024533798:AAFxQtfGf0SgTU9DvxuosVHaYYyT25edXIU"
@@ -15,6 +15,14 @@ dp = Dispatcher()
 DOWNLOAD_DIR = "downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 SEARCH_CACHE = {}
+
+main_menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="🎬 Скачать TikTok"), KeyboardButton(text="🎵 Найти музыку")]
+    ],
+    resize_keyboard=True,
+    input_field_placeholder="Кинь ссылку на TikTok или название трека..."
+)
 
 def search_tracks(query: str) -> list[dict]:
     ydl_opts = {
@@ -50,28 +58,50 @@ def download_by_url(url: str, output_template: str) -> tuple[str, str, str]:
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     await message.answer(
-        "Привет! 👋\n"
-        "• Кинь **ссылку на TikTok** — скачаю видео без водянки.\n"
-        "• Напиши **название трека** — покажу 5 вариантов на выбор.",
+        "Привет! 👋 Выбирай действие на клавиатуре ниже или сразу отправляй запрос:\n\n"
+        "• **Ссылка на TikTok** — скачаю видео без водянки или альбом фоток.\n"
+        "• **Название трека** — покажу 10 вариантов на выбор.",
+        reply_markup=main_menu,
         parse_mode="Markdown"
     )
+
+@dp.message(F.text == "🎬 Скачать TikTok")
+async def btn_tiktok(message: types.Message):
+    await message.answer("Просто отправь мне ссылку на видео или фото-карусель из TikTok!")
+
+@dp.message(F.text == "🎵 Найти музыку")
+async def btn_music(message: types.Message):
+    await message.answer("Напиши название песни или исполнителя (например: *Oxxxymiron — Порох*), и я выдам 10 вариантов.", parse_mode="Markdown")
 
 @dp.message(F.text.regexp(r'https?://\S*tiktok\.com/\S+'))
 async def handle_tiktok(message: types.Message):
     url = re.search(r'https?://\S*tiktok\.com/\S+', message.text).group(0)
-    status_msg = await message.answer("⏳ Скачиваю видео...")
+    status_msg = await message.answer("⏳ Загружаю из TikTok...")
 
     try:
         api_url = "https:" + chr(47)*2 + "www.tik" + "wm.com" + chr(47) + "api" + chr(47)
         async with aiohttp.ClientSession() as session:
             async with session.post(api_url, data={"url": url}) as resp:
-                data = await resp.json()
-                video_url = data["data"]["play"]
+                res = await resp.json()
+                data = res.get("data", {})
 
-        await message.answer_video(video=video_url, caption="оксимирон лучший")
+        images = data.get("images")
+        if images:
+            # Telegram разрешает максимум 10 фото в одном альбоме (MediaGroup), поэтому бьем пачками по 10
+            for i in range(0, len(images), 10):
+                chunk = images[i:i+10]
+                media = [
+                    InputMediaPhoto(media=img_url, caption="оксимирон лучший" if (i == 0 and idx == 0) else None)
+                    for idx, img_url in enumerate(chunk)
+                ]
+                await message.answer_media_group(media=media)
+        else:
+            video_url = data["play"]
+            await message.answer_video(video=video_url, caption="оксимирон лучший")
+
         await status_msg.delete()
     except Exception as e:
-        await status_msg.edit_text(f"❌ Не удалось скачать видео: {e}")
+        await status_msg.edit_text(f"❌ Не удалось скачать: {e}")
 
 @dp.message(F.text & ~F.text.startswith('/'))
 async def handle_music_search(message: types.Message):
@@ -95,7 +125,7 @@ async def handle_music_search(message: types.Message):
         keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
         await status_msg.edit_text("🎵 Выбери нужный трек:", reply_markup=keyboard)
 
-    except Exception as e:
+    except Exception:
         await status_msg.edit_text("❌ Ошибка при поиске. Попробуй еще раз.")
 
 @dp.callback_query(F.data.startswith("dl_"))
@@ -128,7 +158,7 @@ async def handle_track_choice(callback: types.CallbackQuery):
         )
         await status_msg.delete()
 
-    except Exception as e:
+    except Exception:
         await status_msg.edit_text("❌ Не удалось скачать этот вариант. Попробуй другой из списка.")
     finally:
         if downloaded_file and os.path.exists(downloaded_file):
