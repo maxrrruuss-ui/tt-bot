@@ -1,5 +1,6 @@
 import asyncio
 import aiohttp
+from aiohttp import web
 import os
 import re
 from aiogram import Bot, Dispatcher, types, F
@@ -24,45 +25,76 @@ main_menu = ReplyKeyboardMarkup(
     input_field_placeholder="Кинь ссылку на TikTok или название трека..."
 )
 
+def parse_entries(entries: list, source_tag: str, limit: int = 5) -> list[dict]:
+    parsed = []
+    for entry in entries:
+        if not entry:
+            continue
+        url = entry.get('url') or entry.get('webpage_url')
+        duration = int(entry.get('duration') or 0)
+
+        if not url or duration < 15 or duration > 900:
+            continue
+
+        if source_tag == "YT" and not url.startswith("http"):
+            url = f"https://youtube.com{url}"
+
+        mins, secs = divmod(duration, 60)
+        parsed.append({
+            'source': source_tag,
+            'url': url,
+            'title': entry.get('title', 'Без названия'),
+            'uploader': entry.get('uploader') or entry.get('channel') or 'Неизвестен',
+            'duration': f"{mins:02d}:{secs:02d}"
+        })
+        if len(parsed) == limit:
+            break
+    return parsed
+
 def search_tracks(query: str) -> list[dict]:
     ydl_opts = {
         'extract_flat': True,
         'quiet': True,
+        'no_warnings': True,
     }
+    results = []
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(f"scsearch10:{query}", download=False)
-        results = []
-        for entry in info.get('entries', []):
-            duration = int(entry.get('duration') or 0)
-            mins, secs = divmod(duration, 60)
-            results.append({
-                'url': entry.get('url') or entry.get('webpage_url'),
-                'title': entry.get('title', 'Без названия'),
-                'uploader': entry.get('uploader', 'Неизвестен'),
-                'duration': f"{mins:02d}:{secs:02d}"
-            })
-        return results
+        try:
+            sc_info = ydl.extract_info(f"scsearch8:{query}", download=False)
+            results.extend(parse_entries(sc_info.get('entries', []), "SC", limit=5))
+        except Exception:
+            pass
+
+        try:
+            yt_info = ydl.extract_info(f"ytsearch8:{query}", download=False)
+            results.extend(parse_entries(yt_info.get('entries', []), "YT", limit=5))
+        except Exception:
+            pass
+
+    return results
 
 def download_by_url(url: str, output_template: str) -> tuple[str, str, str]:
     ydl_opts = {
         'outtmpl': output_template,
-        'format': 'bestaudio[ext=mp3]/bestaudio/best',
+        'format': 'bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best',
         'noplaylist': True,
         'quiet': True,
+        'no_warnings': True,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
         filename = ydl.prepare_filename(info)
-        return filename, info.get('title', 'Track'), info.get('uploader', 'Artist')
+        title = info.get('title', 'Track')
+        performer = info.get('uploader') or info.get('channel') or 'Artist'
+        return filename, title, performer
 
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     await message.answer(
         "Привет! 👋 Выбирай действие на клавиатуре ниже или сразу отправляй запрос:\n\n"
-        "• **Ссылка на TikTok** — скачаю видео без водянки или альбом фоток.\n"
-        "• **Название трека** — покажу 10 вариантов на выбор.",
-        reply_markup=main_menu,
-        parse_mode="Markdown"
+        "• Ссылка на TikTok — скачаю видео без водянки или альбом фоток.\n"
+        "• Название трека — найду 10 вариантов сразу из SoundCloud [SC] и YouTube [YT].",
+        reply_markup=main_menu
     )
 
 @dp.message(F.text == "🎬 Скачать TikTok")
@@ -71,7 +103,7 @@ async def btn_tiktok(message: types.Message):
 
 @dp.message(F.text == "🎵 Найти музыку")
 async def btn_music(message: types.Message):
-    await message.answer("Напиши название песни или исполнителя (например: *Oxxxymiron — Порох*), и я выдам 10 вариантов.", parse_mode="Markdown")
+    await message.answer("Напиши название песни или исполнителя (например: Oxxxymiron — Порох), и я выдам 10 вариантов из SoundCloud и YouTube.")
 
 @dp.message(F.text.regexp(r'https?://\S*tiktok\.com/\S+'))
 async def handle_tiktok(message: types.Message):
@@ -79,7 +111,7 @@ async def handle_tiktok(message: types.Message):
     status_msg = await message.answer("⏳ Загружаю из TikTok...")
 
     try:
-        api_url = "https:" + chr(47)*2 + "www.tik" + "wm.com" + chr(47) + "api" + chr(47)
+        api_url = "https://tikwm.com"
         async with aiohttp.ClientSession() as session:
             async with session.post(api_url, data={"url": url}) as resp:
                 res = await resp.json()
@@ -87,7 +119,6 @@ async def handle_tiktok(message: types.Message):
 
         images = data.get("images")
         if images:
-            # Telegram разрешает максимум 10 фото в одном альбоме (MediaGroup), поэтому бьем пачками по 10
             for i in range(0, len(images), 10):
                 chunk = images[i:i+10]
                 media = [
@@ -106,7 +137,7 @@ async def handle_tiktok(message: types.Message):
 @dp.message(F.text & ~F.text.startswith('/'))
 async def handle_music_search(message: types.Message):
     query = message.text.strip()
-    status_msg = await message.answer(f"🔎 Ищу варианты для: *{query}*...", parse_mode="Markdown")
+    status_msg = await message.answer(f"🔎 Ищу в SoundCloud и YouTube: {query}...")
 
     try:
         loop = asyncio.get_event_loop()
@@ -119,14 +150,14 @@ async def handle_music_search(message: types.Message):
         SEARCH_CACHE[message.from_user.id] = tracks
         buttons = []
         for idx, t in enumerate(tracks):
-            btn_text = f"[{t['duration']}] {t['uploader']} — {t['title']}"[:60]
+            btn_text = f"[{t['source']}] [{t['duration']}] {t['uploader']} — {t['title']}"[:60]
             buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"dl_{idx}")])
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
-        await status_msg.edit_text("🎵 Выбери нужный трек:", reply_markup=keyboard)
+        await status_msg.edit_text("🎵 Выбери нужный трек (SC — SoundCloud, YT — YouTube):", reply_markup=keyboard)
 
-    except Exception:
-        await status_msg.edit_text("❌ Ошибка при поиске. Попробуй еще раз.")
+    except Exception as e:
+        await status_msg.edit_text(f"❌ Ошибка при поиске: {e}")
 
 @dp.callback_query(F.data.startswith("dl_"))
 async def handle_track_choice(callback: types.CallbackQuery):
@@ -139,7 +170,7 @@ async def handle_track_choice(callback: types.CallbackQuery):
 
     track = tracks[idx]
     await callback.answer("⏳ Скачиваю...")
-    status_msg = await callback.message.answer(f"⏳ Качаю: *{track['title']}*...", parse_mode="Markdown")
+    status_msg = await callback.message.answer(f"⏳ Качаю [{track['source']}]: {track['title']}...")
 
     file_template = os.path.join(DOWNLOAD_DIR, f"{callback.from_user.id}_{callback.id}.%(ext)s")
     downloaded_file = None
@@ -158,14 +189,33 @@ async def handle_track_choice(callback: types.CallbackQuery):
         )
         await status_msg.delete()
 
-    except Exception:
-        await status_msg.edit_text("❌ Не удалось скачать этот вариант. Попробуй другой из списка.")
+    except Exception as e:
+        err_text = str(e)
+        if "DRM" in err_text or "Go+" in err_text or "403" in err_text:
+            await status_msg.edit_text("❌ Этот трек закрыт подпиской или защищён. Попробуй вариант с [YT] или другой из списка.")
+        else:
+            await status_msg.edit_text("❌ Не удалось скачать этот вариант. Попробуй другой из списка.")
     finally:
         if downloaded_file and os.path.exists(downloaded_file):
             os.remove(downloaded_file)
 
+async def health_check(request):
+    return web.Response(text="Bot is alive!")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
 async def main():
+    await start_web_server()
+    await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
     asyncio.run(main())
+
